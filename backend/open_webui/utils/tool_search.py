@@ -28,7 +28,9 @@ MAX_SEARCH_COUNT = 20
 DEFAULT_SEARCH_COUNT = 5
 EMBEDDING_CACHE_SIZE = 2048
 DECISIONS_BATCH_SIZE = 400
-LISTING_DESCRIPTION_MAX_CHARS = 100
+LISTING_DESCRIPTION_MAX_CHARS = 64
+# Avoid adding the discovery prompt unless deferring schemas saves meaningful context.
+MIN_DEFERRED_SCHEMA_CHARS = 1800
 DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT = (
     'Estimate the probability that this tool is relevant to satisfying '
     'the request, directly or as a necessary step. Consider meaning '
@@ -58,15 +60,17 @@ async def get_tool_search_config() -> dict | None:
 
 
 def select_deferred_tools(tools_dict: dict[str, dict], config: dict) -> list[str]:
-    """Sorted names of tools whose schema exceeds the threshold and that are not always loaded."""
+    """Defer large schemas only when their combined size justifies discovery overhead."""
     patterns = config['always_loaded']
-    return sorted(
+    deferred = sorted(
         name
         for name, tool in tools_dict.items()
         if (config['defer_builtin_tools'] or tool.get('type') != 'builtin')
         and not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
         and len(JSONCodec.dumps(tool.get('spec') or {})) > config['defer_threshold']
     )
+    deferred_chars = sum(len(JSONCodec.dumps(tools_dict[name].get('spec') or {})) for name in deferred)
+    return deferred if deferred_chars >= MIN_DEFERRED_SCHEMA_CHARS else []
 
 
 def build_deferred_tools_listing(tools_dict: dict[str, dict], deferred: list[str]) -> str:
