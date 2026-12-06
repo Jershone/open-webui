@@ -7,7 +7,9 @@
 export const APP_NAME = 'Open WebUI';
 
 export const WEBUI_HOSTNAME = '';
-export const WEBUI_BASE_URL = '';
+// The static Omnexa frontend talks directly to the laptop-hosted backend.
+// Leave empty for the traditional same-origin Open WebUI deployment.
+export const WEBUI_BASE_URL = (import.meta.env.PUBLIC_WEBUI_BACKEND_URL ?? '').replace(/\\/$/, '');
 export const WEBUI_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1`;
 
 export const OLLAMA_API_BASE_URL = `${WEBUI_BASE_URL}/ollama`;
