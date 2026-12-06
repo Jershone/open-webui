@@ -427,10 +427,6 @@ async def _generate_summary(
         raise ValueError('No available model for context compaction')
 
     summary_prompt_template = summary_prompt_template.strip() or DEFAULT_CONTEXT_COMPACTION_PROMPT
-    boundary_prefix = _message_prefix(messages[0])
-    has_unique_prefix = (
-        boundary_prefix and sum(_message_prefix(message) == boundary_prefix for message in [*compacted, *messages]) == 1
-    )
     # The text-only prompt formatter otherwise omits tool names and arguments.
     compacted, messages = list(compacted), list(messages)
     for group in (compacted, messages):
