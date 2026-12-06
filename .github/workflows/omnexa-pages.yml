@@ -1,0 +1,56 @@
+name: Deploy Omnexa frontend to GitHub Pages
+
+on:
+  push:
+    branches:
+      - omnexa/performance-lite
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check backend URL
+        run: |
+          if [ -z "${{ vars.PUBLIC_WEBUI_BACKEND_URL }}" ]; then
+            echo "Set the repository Actions variable PUBLIC_WEBUI_BACKEND_URL to your protected laptop backend URL."
+            exit 1
+          fi
+      - name: Install dependencies
+        run: npm ci
+      - name: Build static frontend
+        env:
+          PUBLIC_WEBUI_BACKEND_URL: ${{ vars.PUBLIC_WEBUI_BACKEND_URL }}
+          PUBLIC_BASE_PATH: /open-webui
+        run: npm run build
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
