@@ -250,13 +250,13 @@ def _resolve_token_threshold(global_threshold: int, global_cap: int | None, meta
     )
 
     # Keep 38% of the model window free for system instructions, tool schemas, retrieval and output.
-    adaptive_threshold = max(512, int(context_window * 0.62)) if context_window else None
+    adaptive_threshold = max(128, int(context_window * 0.62)) if context_window else None
     threshold = configured_threshold or adaptive_threshold or global_threshold
     if adaptive_threshold:
         threshold = min(threshold, adaptive_threshold)
     if global_cap:
         threshold = min(threshold, global_cap)
-    return max(512, threshold)
+    return max(1, threshold)
 
 
 def _usage_token_count(usage: dict) -> int:
