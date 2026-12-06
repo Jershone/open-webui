@@ -213,7 +213,7 @@ async def _load_config() -> dict:
     )
     token_threshold = _parse_positive_int(values.get('chat.context_compaction.token_threshold')) or 2500
     return {
-        'enable': bool(values.get('chat.context_compaction.enable', False)),
+        'enable': bool(values.get('chat.context_compaction.enable', True)),
         'token_threshold': token_threshold,
         'token_cap': _parse_positive_int(values.get('chat.context_compaction.token_cap')),
         'retention_percentage': _clamp_retention_percentage(values.get('chat.context_compaction.retention_percentage')),
@@ -250,9 +250,10 @@ def _resolve_token_threshold(global_threshold: int, global_cap: int | None, meta
     )
 
     # Keep 38% of the model window free for system instructions, tool schemas, retrieval and output.
-    threshold = configured_threshold or (
-        max(512, int(context_window * 0.62)) if context_window else global_threshold
-    )
+    adaptive_threshold = max(512, int(context_window * 0.62)) if context_window else None
+    threshold = configured_threshold or adaptive_threshold or global_threshold
+    if adaptive_threshold:
+        threshold = min(threshold, adaptive_threshold)
     if global_cap:
         threshold = min(threshold, global_cap)
     return max(512, threshold)
@@ -484,7 +485,7 @@ async def _generate_summary(
         content = get_content_from_message(message)
         if content:
             parts.append(f'- {message.get("role", "unknown")}: {content[:500]}')
-    return '\n'.join(parts)[:4000]
+    return '\n'.join(parts)[:1800]
 
 
 def _response_text(response: Any) -> str:
