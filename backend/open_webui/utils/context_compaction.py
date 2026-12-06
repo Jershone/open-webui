@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import logging
 import re
 from dataclasses import dataclass
@@ -31,24 +30,16 @@ log = logging.getLogger(__name__)
 
 BASE64_DATA_URI_RE = re.compile(r'data:[\w/+.;=%-]*;base64,[A-Za-z0-9+/=]*')
 
-DEFAULT_CONTEXT_COMPACTION_PROMPT = """### Task:
-Summarize the conversation history that will be compacted out of the active chat context.
+DEFAULT_CONTEXT_COMPACTION_PROMPT = """Compress the older conversation into a compact memory for the next assistant turn.
+Keep only durable facts, user preferences, decisions, constraints, important code/configuration details, and unfinished tasks.
+Remove greetings, repetition, obsolete details, and already-resolved questions. Never invent facts.
+Use short bullets. Aim for fewer than 180 words.
 
-### Instructions:
-- Preserve key decisions, user preferences, and constraints.
-- Preserve files, artifacts, tool results, and code changes that matter going forward.
-- Preserve the current task state, unresolved questions, and next steps.
-- Be factual and specific. Do not invent details.
-- Keep the summary concise, but complete enough for the assistant to continue without the removed messages.
-
-### Previous Summary:
+Previous summary:
 {{PREVIOUS_SUMMARY}}
 
-### Messages Being Compacted:
-{{COMPACTED_MESSAGES}}
-
-### Recent Messages Kept In Context:
-{{RECENT_MESSAGES}}"""
+Older messages to remember:
+{{COMPACTED_MESSAGES}}"""
 
 
 @dataclass(frozen=True)
@@ -220,11 +211,11 @@ async def _load_config() -> dict:
         'chat.context_compaction.retention_percentage',
         'chat.context_compaction.prompt_template',
     )
-    token_threshold = _parse_positive_int(values.get('chat.context_compaction.token_threshold')) or 80000
+    token_threshold = _parse_positive_int(values.get('chat.context_compaction.token_threshold')) or 2500
     return {
         'enable': bool(values.get('chat.context_compaction.enable', False)),
         'token_threshold': token_threshold,
-        'token_cap': _parse_positive_int(values.get('chat.context_compaction.token_cap')) or token_threshold,
+        'token_cap': _parse_positive_int(values.get('chat.context_compaction.token_cap')),
         'retention_percentage': _clamp_retention_percentage(values.get('chat.context_compaction.retention_percentage')),
         'prompt_template': values.get('chat.context_compaction.prompt_template', '') or '',
     }
@@ -246,26 +237,35 @@ def _clamp_retention_percentage(value: Any) -> int:
     return min(50, max(10, parsed))
 
 
-def _resolve_token_threshold(global_threshold: int, global_cap: int, metadata: dict) -> int:
-    configured_threshold = _parse_positive_int((metadata.get('params') or {}).get('compact_token_threshold'))
-    return min(configured_threshold or global_threshold, global_cap)
+def _resolve_token_threshold(global_threshold: int, global_cap: int | None, metadata: dict) -> int:
+    """Choose a safe compaction point, adapting to an explicitly configured model context window."""
+    params = metadata.get('params') if isinstance(metadata.get('params'), dict) else {}
+    configured_threshold = _parse_positive_int(params.get('compact_token_threshold'))
+    context_window = _parse_positive_int(
+        params.get('num_ctx')
+        or params.get('context_length')
+        or params.get('max_context_tokens')
+        or metadata.get('num_ctx')
+        or metadata.get('context_length')
+    )
+
+    # Keep 38% of the model window free for system instructions, tool schemas, retrieval and output.
+    threshold = configured_threshold or (
+        max(512, int(context_window * 0.62)) if context_window else global_threshold
+    )
+    if global_cap:
+        threshold = min(threshold, global_cap)
+    return max(512, threshold)
 
 
 def _usage_token_count(usage: dict) -> int:
+    """Return input/prompt tokens only; generated output is not part of the next prompt."""
     prompt_tokens = int(usage.get('prompt_tokens') or usage.get('prompt_eval_count') or 0)
     if not prompt_tokens and (usage.get('prompt_n') is not None or usage.get('cache_n') is not None):
         prompt_tokens = int(usage.get('prompt_n') or 0) + int(usage.get('cache_n') or 0)
     if not prompt_tokens:
         prompt_tokens = int(usage.get('input_tokens') or 0)
-
-    completion_tokens = int(
-        usage.get('completion_tokens')
-        or usage.get('output_tokens')
-        or usage.get('eval_count')
-        or usage.get('predicted_n')
-        or 0
-    )
-    return prompt_tokens + completion_tokens
+    return prompt_tokens
 
 
 async def get_chat_context_usage(chat: Any, model_id: str | None = None) -> dict | None:
@@ -463,49 +463,8 @@ async def _generate_summary(
         'task': 'context_compaction',
     }
 
-    # Replaying the chat request unchanged lets the provider read the history from its prompt cache.
-    # A repeated or transformed boundary cannot safely identify the history to discard.
-    if (
-        form_data
-        and task_model_id == model_id
-        and has_unique_prefix
-        and sum(_message_prefix(message) == boundary_prefix for message in form_data['messages']) == 1
-    ):
-        prompt = await render_prompt(
-            prompt_variables_template(
-                summary_prompt_template,
-                {
-                    '{{COMPACTED_MESSAGES}}': (
-                        'Every non-system message above before (excluding) the message beginning with '
-                        f'"{boundary_prefix}".'
-                    ),
-                    '{{RECENT_MESSAGES}}': (
-                        f'The message above beginning with "{boundary_prefix}" and every message after it.'
-                    ),
-                },
-            )
-        )
-        payload = {
-            'model': task_model_id,
-            'messages': [*copy.deepcopy(form_data['messages']), {'role': 'user', 'content': prompt}],
-            'stream': False,
-            'metadata': metadata,
-        }
-        if form_data.get('tools'):
-            payload['tools'] = copy.deepcopy(form_data['tools'])
-        try:
-            response = await generate_chat_completion(
-                request,
-                form_data=apply_params_to_form_data(payload, models[task_model_id], task_model_params),
-                user=user,
-                bypass_system_prompt=bypass_system_prompt,
-            )
-        except Exception:
-            response = None
-        text = _response_text(response).strip()
-        if text:
-            return text
-
+    # Summarize only the messages being removed. Replaying the full chat here can
+    # overflow the very context window this compaction is meant to protect.
     prompt = await render_prompt(summary_prompt_template)
     payload = {
         'model': task_model_id,
@@ -518,7 +477,7 @@ async def _generate_summary(
     response = await generate_chat_completion(request, form_data=payload, user=user)
     text = _response_text(response).strip()
     if text:
-        return text
+        return text[:1800].rstrip()
 
     parts = [summary] if summary else []
     for message in compacted:
@@ -526,14 +485,6 @@ async def _generate_summary(
         if content:
             parts.append(f'- {message.get("role", "unknown")}: {content[:500]}')
     return '\n'.join(parts)[:4000]
-
-
-def _message_prefix(message: dict) -> str:
-    content = get_content_from_message(message) or ' '.join(
-        f'{tool_call["function"]["name"]}({tool_call["function"]["arguments"]})'
-        for tool_call in message.get('tool_calls') or []
-    )
-    return content.strip()[:200]
 
 
 def _response_text(response: Any) -> str:
@@ -602,4 +553,5 @@ def _estimate_tokens(value: Any) -> int:
     if not value:
         return 0
 
-    return max(1, len(value) // 4)
+    # UTF-8 byte counting is deliberately conservative for code, JSON, and multilingual text.
+    return max(1, (len(value.encode('utf-8')) + 2) // 3)
