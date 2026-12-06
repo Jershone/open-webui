@@ -8,6 +8,7 @@ const backendTarget = process.env.WEBUI_BACKEND_URL || 'http://localhost:8080';
 const buildInfo = resolveBuildInfo();
 
 export default defineConfig({
+	envPrefix: ['VITE_', 'PUBLIC_'],
 	resolve: {
 		conditions: ['onnxruntime-web-use-extern-wasm']
 	},
